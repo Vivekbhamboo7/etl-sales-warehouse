@@ -1,3 +1,4 @@
+
 from contextlib import redirect_stdout
 import io
 import sqlite3
@@ -110,8 +111,8 @@ class TestLoad(unittest.TestCase):
             SELECT COUNT(*) FROM fact_sales f
             LEFT JOIN dim_customer c ON c.customer_key = f.customer_key
             LEFT JOIN dim_product p ON p.product_key = f.product_key
-            LEFT JOIN dim_region r ON r.region_key = f.region_key
             LEFT JOIN dim_date d ON d.date_key = f.date_key
+            LEFT JOIN dim_region r ON r.region_key = f.region_key
             WHERE c.customer_key IS NULL OR p.product_key IS NULL
                OR r.region_key IS NULL OR d.date_key IS NULL
         """).fetchone()[0]
@@ -200,6 +201,7 @@ class TestReportAndPipeline(unittest.TestCase):
             self.assertEqual(lines[0], "== Customer Lifetime Value ==")
             self.assertEqual([line.split("|")[0].strip() for line in lines[1:]],
                              [f"C{i}" for i in range(6)])
+
     def test_monthly_report_groups_by_year_and_month(self):
         # Deliberately insert out of chronological order and span years.
         raw = [
@@ -277,6 +279,92 @@ class TestReportAndPipeline(unittest.TestCase):
             result2 = run_pipeline(raw, tmp / "wh.db", tmp / "rejects.csv")
             self.assertEqual(result2.load.fact_inserted, 0)
             self.assertEqual(result2.load.fact_skipped_existing, 120)
+
+    def test_pipeline_rejection_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            raw = tmp / "sales_raw.csv"
+
+            from etl_pipeline.generate_data import main as gen
+            gen(str(raw))
+
+            result = run_pipeline(raw, tmp / "wh.db", tmp / "rejects.csv")
+
+            expected_counts = {
+                "duplicate_order_id": 1,
+                "missing_values": 2,
+                "non_integer_quantity": 1,
+                "non_numeric_unit_price": 1,
+                "non_positive_quantity": 1,
+                "non_positive_unit_price": 1,
+                "unparseable_order_date": 1,
+            }
+
+            self.assertEqual(result.rejection_counts, expected_counts)
+            self.assertEqual(sum(result.rejection_counts.values()),
+                             result.rejected_rows)
+            self.assertEqual(result.rejected_rows, 8)
+
+    def test_cli_data_quality_summary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            raw = tmp / "sales_raw.csv"
+
+            from etl_pipeline.generate_data import main as gen
+            gen(str(raw))
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                exit_code = main([
+                    "run",
+                    "--raw", str(raw),
+                    "--db", str(tmp / "wh.db"),
+                    "--rejects", str(tmp / "rejects.csv"),
+                ])
+
+            self.assertEqual(exit_code, 0)
+            lines = output.getvalue().splitlines()
+            start = lines.index("Data Quality Summary:")
+
+            self.assertEqual(lines[start + 1:start + 8], [
+                "  duplicate_order_id: 1",
+                "  missing_values: 2",
+                "  non_integer_quantity: 1",
+                "  non_numeric_unit_price: 1",
+                "  non_positive_quantity: 1",
+                "  non_positive_unit_price: 1",
+                "  unparseable_order_date: 1",
+            ])
+
+    def test_data_quality_summary_no_rejects(self):
+        import csv
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            raw = tmp / "sales_raw.csv"
+            row = raw_row()
+
+            with raw.open("w", newline="", encoding="utf-8") as fh:
+                writer = csv.DictWriter(fh, fieldnames=list(row))
+                writer.writeheader()
+                writer.writerow(row)
+
+            result = run_pipeline(raw, tmp / "wh.db", tmp / "rejects.csv")
+            self.assertEqual(result.rejected_rows, 0)
+            self.assertEqual(result.rejection_counts, {})
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                exit_code = main([
+                    "run",
+                    "--raw", str(raw),
+                    "--db", str(tmp / "wh.db"),
+                    "--rejects", str(tmp / "rejects.csv"),
+                ])
+
+            self.assertEqual(exit_code, 0)
+            self.assertIn("Data Quality Summary:\n  No rejected records.",
+                          output.getvalue())
 
 
 if __name__ == "__main__":

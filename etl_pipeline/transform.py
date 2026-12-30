@@ -1,8 +1,9 @@
+
 """Transform stage: clean, standardise, validate and dedupe raw rows.
 
-Every rejected row is returned with a human-readable reason so it can be
-written to a reject file instead of silently disappearing — the same
-pattern as an Informatica reject file / Snowflake error table.
+Every rejected row is returned with a human-readable reason and a
+standardised rejection category. The reason is written to the reject
+file, while the category supports data quality summary reporting.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ _DATE_FORMATS = ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y")
 class Reject:
     row: dict
     reason: str
+    category: str
 
 
 def _clean_text(value: str | None) -> str:
@@ -46,34 +48,64 @@ def transform_rows(raw_rows: list[dict]) -> tuple[list[dict], list[Reject]]:
 
         missing = [f for f in REQUIRED if not row.get(f)]
         if missing:
-            rejects.append(Reject(raw, f"missing value(s): {', '.join(missing)}"))
+            rejects.append(Reject(
+                raw,
+                f"missing value(s): {', '.join(missing)}",
+                category="missing_values"
+            ))
             continue
 
         if row["order_id"] in seen_order_ids:
-            rejects.append(Reject(raw, f"duplicate order_id: {row['order_id']}"))
+            rejects.append(Reject(
+                raw,
+                f"duplicate order_id: {row['order_id']}",
+                category="duplicate_order_id"
+            ))
             continue
 
         order_date = _parse_date(row["order_date"])
         if order_date is None:
-            rejects.append(Reject(raw, f"unparseable order_date: {row['order_date']!r}"))
+            rejects.append(Reject(
+                raw,
+                f"unparseable order_date: {row['order_date']!r}",
+                category="unparseable_order_date"
+            ))
             continue
 
         try:
             quantity = int(row["quantity"])
         except ValueError:
-            rejects.append(Reject(raw, f"quantity is not an integer: {row['quantity']!r}"))
+            rejects.append(Reject(
+                raw,
+                f"quantity is not an integer: {row['quantity']!r}",
+                category="non_integer_quantity"
+            ))
             continue
+
         if quantity <= 0:
-            rejects.append(Reject(raw, f"quantity must be positive, got {quantity}"))
+            rejects.append(Reject(
+                raw,
+                f"quantity must be positive, got {quantity}",
+                category="non_positive_quantity"
+            ))
             continue
 
         try:
             unit_price = float(row["unit_price"].replace(",", "").replace("₹", "").strip())
         except ValueError:
-            rejects.append(Reject(raw, f"unit_price is not a number: {row['unit_price']!r}"))
+            rejects.append(Reject(
+                raw,
+                f"unit_price is not a number: {row['unit_price']!r}",
+                category="non_numeric_unit_price"
+            ))
             continue
+
         if unit_price <= 0:
-            rejects.append(Reject(raw, f"unit_price must be positive, got {unit_price}"))
+            rejects.append(Reject(
+                raw,
+                f"unit_price must be positive, got {unit_price}",
+                category="non_positive_unit_price"
+            ))
             continue
 
         seen_order_ids.add(row["order_id"])

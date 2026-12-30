@@ -1,8 +1,10 @@
+
 """Pipeline runner: extract -> transform -> load, with stage counts."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .extract import extract_csv
@@ -18,6 +20,7 @@ class PipelineResult:
     clean_rows: int
     rejected_rows: int
     load: LoadStats
+    rejection_counts: dict[str, int] = field(default_factory=dict)
 
 
 def run_pipeline(raw_path, db_path, reject_path) -> PipelineResult:
@@ -27,6 +30,12 @@ def run_pipeline(raw_path, db_path, reject_path) -> PipelineResult:
 
     clean, rejects = transform_rows(raw)
     log.info("TRANSFORM %d clean, %d rejected", len(clean), len(rejects))
+
+    # Aggregate rejected records by rejection category.
+    rejection_counts = dict(Counter(
+        reject.category for reject in rejects
+    ))
+
     write_rejects(rejects, reject_path)
     log.info("TRANSFORM rejects written to %s", reject_path)
 
@@ -34,4 +43,10 @@ def run_pipeline(raw_path, db_path, reject_path) -> PipelineResult:
     log.info("LOAD     %d facts inserted, %d already present (skipped), watermark=%s",
              stats.fact_inserted, stats.fact_skipped_existing, stats.watermark)
 
-    return PipelineResult(len(raw), len(clean), len(rejects), stats)
+    return PipelineResult(
+        len(raw),
+        len(clean),
+        len(rejects),
+        stats,
+        rejection_counts=rejection_counts
+    )

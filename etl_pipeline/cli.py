@@ -1,3 +1,4 @@
+
 """CLI: python -m etl_pipeline run | report | generate"""
 from __future__ import annotations
 
@@ -43,6 +44,15 @@ def main(argv: list[str] | None = None) -> int:
               f"facts_inserted={result.load.fact_inserted} "
               f"facts_skipped_existing={result.load.fact_skipped_existing} "
               f"watermark={result.load.watermark}")
+
+        # Display rejected-record counts by rejection category.
+        print("\nData Quality Summary:")
+        if result.rejection_counts:
+            for reason, count in sorted(result.rejection_counts.items()):
+                print(f"  {reason}: {count}")
+        else:
+            print("  No rejected records.")
+
         print(f"Warehouse: {args.db} | Rejects: {args.rejects}")
         return 0
     if args.command == "report":
