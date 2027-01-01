@@ -24,6 +24,13 @@ class Reject:
     category: str
 
 
+def quantity_reject(row: dict, quantity: int) -> Reject | None:
+    if quantity <= 0:
+        return Reject(row, f"quantity must be positive, got {quantity}",
+                      category="non_positive_quantity")
+    return None
+
+
 def _clean_text(value: str | None) -> str:
     return " ".join((value or "").split())
 
@@ -82,12 +89,9 @@ def transform_rows(raw_rows: list[dict]) -> tuple[list[dict], list[Reject]]:
             ))
             continue
 
-        if quantity <= 0:
-            rejects.append(Reject(
-                raw,
-                f"quantity must be positive, got {quantity}",
-                category="non_positive_quantity"
-            ))
+        reject = quantity_reject(raw, quantity)
+        if reject is not None:
+            rejects.append(reject)
             continue
 
         try:

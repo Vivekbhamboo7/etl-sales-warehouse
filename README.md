@@ -39,8 +39,11 @@ unique `order_id`, so re-running the pipeline inserts 0 duplicates —
 verified by tests and by running it twice below.
 
 **Reject handling:** duplicate orders, missing values, bad dates,
-negative quantities and invalid prices never reach the warehouse; they
-land in `data/rejects.csv` with a `_reject_reason` per row.
+zero or negative quantities and invalid prices never reach the warehouse;
+they land in `data/rejects.csv` with a `_reject_reason` per row. The fact
+loader also checks `quantity <= 0` before writing any dimensions. Direct
+callers of `load_warehouse` receive these rows in `stats.rejects`; the
+pipeline includes them in the CSV and the `non_positive_quantity` count.
 
 ## How to run
 

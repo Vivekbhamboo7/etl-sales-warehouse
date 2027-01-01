@@ -31,21 +31,26 @@ def run_pipeline(raw_path, db_path, reject_path) -> PipelineResult:
     clean, rejects = transform_rows(raw)
     log.info("TRANSFORM %d clean, %d rejected", len(clean), len(rejects))
 
-    # Aggregate rejected records by rejection category.
-    rejection_counts = dict(Counter(
-        reject.category for reject in rejects
-    ))
-
+    # Fail before loading if the reject file cannot be written.
     write_rejects(rejects, reject_path)
     log.info("TRANSFORM rejects written to %s", reject_path)
 
     stats = load_warehouse(db_path, clean)
     log.info("LOAD     %d facts inserted, %d already present (skipped), watermark=%s",
              stats.fact_inserted, stats.fact_skipped_existing, stats.watermark)
+    if stats.rejects:
+        rejects.extend(stats.rejects)
+        write_rejects(rejects, reject_path)
+        log.info("LOAD     %d additional rejects written to %s", len(stats.rejects), reject_path)
+
+    # Aggregate rejected records by rejection category.
+    rejection_counts = dict(Counter(
+        reject.category for reject in rejects
+    ))
 
     return PipelineResult(
         len(raw),
-        len(clean),
+        len(clean) - len(stats.rejects),
         len(rejects),
         stats,
         rejection_counts=rejection_counts

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -94,6 +95,26 @@ class TestLoad(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_non_positive_quantities_rejected_before_dimension_writes(self):
+        valid = self.clean[0]
+        bad = [dict(valid, order_id=f"bad-{qty}", quantity=qty, customer_id="unused",
+                    product_id="unused", region="unused", order_date=date(2030, 1, 1))
+               for qty in (0, -2)]
+        stats = load_warehouse(self.db, [bad[0], valid, bad[1]])
+        self.assertEqual((stats.fact_inserted, stats.fact_skipped_existing), (1, 0))
+        self.assertEqual((stats.dim_customers, stats.dim_products,
+                          stats.dim_regions, stats.dim_dates), (1, 1, 1, 1))
+        self.assertEqual(stats.watermark, valid["order_date"].isoformat())
+        self.assertEqual([reject.row for reject in stats.rejects], bad)
+        for reject in stats.rejects:
+            self.assertEqual(reject.category, "non_positive_quantity")
+            self.assertIn("quantity must be positive", reject.reason)
+            self.assertIn(str(reject.row["quantity"]), reject.reason)
+
+        rerun = load_warehouse(self.db, [*bad, valid])
+        self.assertEqual((rerun.fact_inserted, rerun.fact_skipped_existing), (0, 1))
+        self.assertEqual(len(rerun.rejects), 2)
+
     def test_star_schema_loaded(self):
         stats = load_warehouse(self.db, self.clean)
         self.assertEqual(stats.fact_inserted, 120)
@@ -155,6 +176,35 @@ class TestLoad(unittest.TestCase):
 
 
 class TestReportAndPipeline(unittest.TestCase):
+    def test_reject_write_failure_prevents_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "wh.db"
+            with patch("etl_pipeline.pipeline.extract_csv", return_value=[raw_row()]):
+                # A directory cannot be opened as the reject CSV.
+                with self.assertRaises(OSError):
+                    run_pipeline("sales.csv", db, tmp)
+            self.assertFalse(db.exists())
+
+    def test_load_rejects_join_transform_rejects_in_csv_and_summary(self):
+        import csv
+
+        rows = [raw_row(), raw_row(order_id="ORD-2", quantity="bad")]
+        clean, rejects = transform_rows(rows)
+        # Simulate a bad quantity reaching the load stage despite transformation.
+        clean[0]["quantity"] = 0
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "rejects.csv"
+            with patch("etl_pipeline.pipeline.extract_csv", return_value=rows), \
+                    patch("etl_pipeline.pipeline.transform_rows", return_value=(clean, rejects)):
+                result = run_pipeline("sales.csv", folder / "wh.db", path)
+            self.assertEqual((result.raw_rows, result.clean_rows, result.rejected_rows), (2, 0, 2))
+            self.assertEqual(result.rejection_counts, {"non_integer_quantity": 1, "non_positive_quantity": 1})
+            with path.open(newline="", encoding="utf-8") as fh:
+                reasons = {r["order_id"]: r["_reject_reason"] for r in csv.DictReader(fh)}
+            self.assertIn("quantity must be positive", reasons["ORD-1"])
+            self.assertIn("not an integer", reasons["ORD-2"])
+
     def test_reports_return_rows_and_totals_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = str(Path(tmp) / "wh.db")

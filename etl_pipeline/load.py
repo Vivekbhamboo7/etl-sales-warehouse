@@ -18,9 +18,11 @@ the same idea as a high-water mark in Informatica / Snowflake tasks.
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+
+from .transform import Reject, quantity_reject
 
 DDL = """
 CREATE TABLE IF NOT EXISTS dim_customer (
@@ -75,6 +77,7 @@ class LoadStats:
     dim_regions: int = 0
     dim_dates: int = 0
     watermark: str | None = None
+    rejects: list[Reject] = field(default_factory=list)
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:
@@ -106,13 +109,18 @@ def _date_key(conn, d) -> int:
 
 
 def load_warehouse(db_path: str | Path, clean_rows: list[dict]) -> LoadStats:
-    """Load clean rows into the star schema. Safe to re-run (idempotent)."""
+    """Load typed rows idempotently, returning non-positive quantities in stats.rejects."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = connect(db_path)
     stats = LoadStats()
     try:
         conn.executescript(DDL)
         for row in clean_rows:
+            reject = quantity_reject(row, row["quantity"])
+            if reject is not None:
+                stats.rejects.append(reject)
+                continue
+
             customer_key = _dim_key(conn, "dim_customer", "customer_key",
                                     "customer_id", row["customer_id"],
                                     ("customer_name",), (row["customer_name"],))
